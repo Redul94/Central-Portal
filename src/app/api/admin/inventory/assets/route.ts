@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 // ==========================================
 
 const ASSET_STATUSES = [
+    "PENDING_VERIFICATION",
     "IN_STOCK",
     "ASSIGNED",
     "UNDER_SERVICE",

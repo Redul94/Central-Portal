@@ -1,5 +1,5 @@
-import { cookies } from "next/headers";
 
+import { cookies } from "next/headers";
 import { db } from "@/lib/db";
 import { verifySessionToken } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
@@ -13,59 +13,42 @@ export const dynamic = "force-dynamic";
 
 async function getAdmin() {
     const cookieStore = await cookies();
-
-    const token =
-        cookieStore.get(
-            "auko_session"
-        )?.value;
+    const token = cookieStore.get("auko_session")?.value;
 
     if (!token) {
         return null;
     }
 
-    const session =
-        await verifySessionToken(
-            token
-        );
+    const session = await verifySessionToken(token);
 
     if (!session) {
         return null;
     }
 
-    const result =
-        await db.query(
-            `
-            SELECT
-                id::int AS id,
-                employee_id,
-                full_name,
-                role,
-                account_status
-            FROM portal_users
-            WHERE id = $1
-            LIMIT 1
-            `,
-            [session.userId]
-        );
+    const result = await db.query(
+        `
+        SELECT
+            id::int AS id,
+            employee_id,
+            full_name,
+            role,
+            account_status
+        FROM portal_users
+        WHERE id = $1
+        LIMIT 1
+        `,
+        [session.userId]
+    );
 
-    if (
-        result.rowCount === 0
-    ) {
+    if (result.rowCount === 0) {
         return null;
     }
 
-    const admin =
-        result.rows[0];
+    const admin = result.rows[0];
 
     if (
-        admin.account_status !==
-        "ACTIVE" ||
-        ![
-            "ADMIN",
-            "SUPER_ADMIN",
-        ].includes(
-            admin.role
-        )
+        admin.account_status !== "ACTIVE" ||
+        !["ADMIN", "SUPER_ADMIN"].includes(admin.role)
     ) {
         return null;
     }
@@ -77,25 +60,14 @@ async function getAdmin() {
 // IP ADDRESS
 // ==========================================
 
-function getIpAddress(
-    request: Request
-) {
-    const forwarded =
-        request.headers.get(
-            "x-forwarded-for"
-        );
+function getIpAddress(request: Request) {
+    const forwarded = request.headers.get("x-forwarded-for");
 
     if (forwarded) {
-        return forwarded
-            .split(",")[0]
-            .trim();
+        return forwarded.split(",")[0].trim();
     }
 
-    return (
-        request.headers.get(
-            "x-real-ip"
-        ) || null
-    );
+    return request.headers.get("x-real-ip") || null;
 }
 
 // ==========================================
@@ -104,19 +76,15 @@ function getIpAddress(
 
 export async function GET() {
     try {
-        const admin =
-            await getAdmin();
+        const admin = await getAdmin();
 
         if (!admin) {
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Unauthorized.",
+                    message: "Unauthorized.",
                 },
-                {
-                    status: 403,
-                }
+                { status: 403 }
             );
         }
 
@@ -124,142 +92,91 @@ export async function GET() {
             assignmentResult,
             userResult,
             assetResult,
-        ] =
-            await Promise.all([
-                // ACTIVE ASSIGNMENTS
-                db.query(
-                    `
-                    SELECT
-                        ass.id::int
-                            AS id,
+        ] = await Promise.all([
+            // ACTIVE ASSIGNMENTS
+            db.query(
+                `
+                SELECT
+                    ass.id::int AS id,
+                    ass.asset_id::int AS asset_id,
+                    ass.inventory_user_id::int
+                        AS inventory_user_id,
+                    ass.assigned_at,
+                    ass.assignment_status,
+                    ass.is_primary_computer,
+                    ass.remarks,
+                    ia.asset_code,
+                    ia.brand,
+                    ia.model,
+                    ia.serial_number,
+                    ia.asset_status,
+                    ic.category_name,
+                    iu.employee_id,
+                    iu.full_name,
+                    iu.designation,
+                    iu.department,
+                    iu.user_location
+                FROM inventory_assignments ass
+                INNER JOIN inventory_assets ia
+                    ON ia.id = ass.asset_id
+                INNER JOIN inventory_categories ic
+                    ON ic.id = ia.category_id
+                INNER JOIN inventory_users iu
+                    ON iu.id = ass.inventory_user_id
+                WHERE ass.assignment_status = 'ACTIVE'
+                ORDER BY
+                    ass.assigned_at DESC,
+                    ass.id DESC
+                `
+            ),
 
-                        ass.asset_id::int
-                            AS asset_id,
+            // INVENTORY USERS
+            db.query(
+                `
+                SELECT
+                    id::int AS id,
+                    employee_id,
+                    full_name,
+                    designation,
+                    department,
+                    user_location
+                FROM inventory_users
+                ORDER BY full_name ASC
+                `
+            ),
 
-                        ass.inventory_user_id::int
-                            AS inventory_user_id,
-
-                        ass.assigned_at,
-
-                        ass.assignment_status,
-
-                        ass.is_primary_computer,
-
-                        ass.remarks,
-
-                        ia.asset_code,
-
-                        ia.brand,
-
-                        ia.model,
-
-                        ia.serial_number,
-
-                        ia.asset_status,
-
-                        ic.category_name,
-
-                        iu.employee_id,
-
-                        iu.full_name,
-
-                        iu.designation,
-
-                        iu.department,
-
-                        iu.user_location
-
-                    FROM inventory_assignments ass
-
-                    INNER JOIN inventory_assets ia
-                        ON ia.id =
-                           ass.asset_id
-
-                    INNER JOIN inventory_categories ic
-                        ON ic.id =
-                           ia.category_id
-
-                    INNER JOIN inventory_users iu
-                        ON iu.id =
-                           ass.inventory_user_id
-
-                    WHERE
-                        ass.assignment_status =
-                            'ACTIVE'
-
-                    ORDER BY
-                        ass.assigned_at DESC,
-                        ass.id DESC
-                    `
-                ),
-
-                // INVENTORY USERS
-                db.query(
-                    `
-                    SELECT
-                        id::int AS id,
-                        employee_id,
-                        full_name,
-                        designation,
-                        department,
-                        user_location
-
-                    FROM inventory_users
-
-                    ORDER BY
-                        full_name ASC
-                    `
-                ),
-
-                // AVAILABLE ASSETS ONLY
-                db.query(
-                    `
-                    SELECT
-                        ia.id::int AS id,
-                        ia.asset_code,
-                        ia.brand,
-                        ia.model,
-                        ia.serial_number,
-                        ia.asset_status,
-                        ic.category_name
-
-                    FROM inventory_assets ia
-
-                    INNER JOIN inventory_categories ic
-                        ON ic.id =
-                           ia.category_id
-
-                    LEFT JOIN inventory_assignments ass
-                        ON ass.asset_id =
-                           ia.id
-
-                        AND ass.assignment_status =
-                            'ACTIVE'
-
-                    WHERE
-                        ia.asset_status =
-                            'IN_STOCK'
-
-                        AND ass.id IS NULL
-
-                    ORDER BY
-                        ic.display_order ASC,
-                        ia.asset_code ASC
-                    `
-                ),
-            ]);
+            // AVAILABLE ASSETS
+            db.query(
+                `
+                SELECT
+                    ia.id::int AS id,
+                    ia.asset_code,
+                    ia.brand,
+                    ia.model,
+                    ia.serial_number,
+                    ia.asset_status,
+                    ic.category_name
+                FROM inventory_assets ia
+                INNER JOIN inventory_categories ic
+                    ON ic.id = ia.category_id
+                LEFT JOIN inventory_assignments ass
+                    ON ass.asset_id = ia.id
+                    AND ass.assignment_status = 'ACTIVE'
+                WHERE
+                    ia.asset_status = 'IN_STOCK'
+                    AND ass.id IS NULL
+                ORDER BY
+                    ic.display_order ASC,
+                    ia.asset_code ASC
+                `
+            ),
+        ]);
 
         return Response.json({
             success: true,
-
-            assignments:
-                assignmentResult.rows,
-
-            users:
-                userResult.rows,
-
-            availableAssets:
-                assetResult.rows,
+            assignments: assignmentResult.rows,
+            users: userResult.rows,
+            availableAssets: assetResult.rows,
         });
 
     } catch (error) {
@@ -271,12 +188,9 @@ export async function GET() {
         return Response.json(
             {
                 success: false,
-                message:
-                    "Unable to load asset assignments.",
+                message: "Unable to load asset assignments.",
             },
-            {
-                status: 500,
-            }
+            { status: 500 }
         );
     }
 }
@@ -285,86 +199,60 @@ export async function GET() {
 // CREATE ASSIGNMENT
 // ==========================================
 
-export async function POST(
-    request: Request
-) {
-    const client =
-        await db.connect();
+export async function POST(request: Request) {
+    const client = await db.connect();
 
     try {
-        const admin =
-            await getAdmin();
+        const admin = await getAdmin();
 
         if (!admin) {
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Unauthorized.",
+                    message: "Unauthorized.",
                 },
-                {
-                    status: 403,
-                }
+                { status: 403 }
             );
         }
 
-        const body =
-            await request.json();
+        const body = await request.json();
 
-        const assetId =
-            Number(
-                body.assetId
-            );
+        const assetId = Number(body.assetId);
+        const inventoryUserId = Number(
+            body.inventoryUserId
+        );
 
-        const inventoryUserId =
-            Number(
-                body.inventoryUserId
-            );
-
-        const assignedDate =
-            String(
-                body.assignedDate ||
-                ""
-            ).trim();
+        const assignedDate = String(
+            body.assignedDate || ""
+        ).trim();
 
         const isPrimaryComputer =
-            body.isPrimaryComputer ===
-            true ||
-            body.isPrimaryComputer ===
-            "true";
+            body.isPrimaryComputer === true ||
+            body.isPrimaryComputer === "true";
 
-        const remarks =
-            String(
-                body.remarks ||
-                ""
-            ).trim();
+        const remarks = String(
+            body.remarks || ""
+        ).trim();
 
         // ==================================
         // VALIDATION
         // ==================================
 
         if (
-            !Number.isInteger(
-                assetId
-            ) ||
+            !Number.isInteger(assetId) ||
             assetId <= 0
         ) {
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Please select a valid asset.",
+                    message: "Please select a valid asset.",
                 },
-                {
-                    status: 400,
-                }
+                { status: 400 }
             );
         }
 
         if (
-            !Number.isInteger(
-                inventoryUserId
-            ) ||
+            !Number.isInteger(inventoryUserId) ||
             inventoryUserId <= 0
         ) {
             return Response.json(
@@ -373,27 +261,20 @@ export async function POST(
                     message:
                         "Please select a valid inventory user.",
                 },
-                {
-                    status: 400,
-                }
+                { status: 400 }
             );
         }
 
         if (
             assignedDate &&
-            !/^\d{4}-\d{2}-\d{2}$/.test(
-                assignedDate
-            )
+            !/^\d{4}-\d{2}-\d{2}$/.test(assignedDate)
         ) {
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Invalid assigned date.",
+                    message: "Invalid assigned date.",
                 },
-                {
-                    status: 400,
-                }
+                { status: 400 }
             );
         }
 
@@ -401,118 +282,78 @@ export async function POST(
         // TRANSACTION
         // ==================================
 
-        await client.query(
-            "BEGIN"
-        );
+        await client.query("BEGIN");
 
         // ==================================
         // CHECK USER
         // ==================================
 
-        const userResult =
-            await client.query(
-                `
-                SELECT
-                    id::int AS id,
-                    employee_id,
-                    full_name,
-                    department
+        const userResult = await client.query(
+            `
+            SELECT
+                id::int AS id,
+                employee_id,
+                full_name,
+                department
+            FROM inventory_users
+            WHERE id = $1
+            LIMIT 1
+            `,
+            [inventoryUserId]
+        );
 
-                FROM inventory_users
-
-                WHERE id = $1
-
-                LIMIT 1
-                `,
-                [
-                    inventoryUserId,
-                ]
-            );
-
-        if (
-            userResult.rowCount ===
-            0
-        ) {
-            await client.query(
-                "ROLLBACK"
-            );
+        if (userResult.rowCount === 0) {
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Inventory user not found.",
+                    message: "Inventory user not found.",
                 },
-                {
-                    status: 404,
-                }
+                { status: 404 }
             );
         }
 
-        const inventoryUser =
-            userResult.rows[0];
+        const inventoryUser = userResult.rows[0];
 
         // ==================================
         // LOCK + CHECK ASSET
         // ==================================
 
-        const assetResult =
-            await client.query(
-                `
-                SELECT
-                    ia.id::int AS id,
-                    ia.asset_code,
-                    ia.asset_status,
-                    ia.brand,
-                    ia.model,
-                    ic.category_name
+        const assetResult = await client.query(
+            `
+            SELECT
+                ia.id::int AS id,
+                ia.asset_code,
+                ia.asset_status,
+                ia.brand,
+                ia.model,
+                ic.category_name
+            FROM inventory_assets ia
+            INNER JOIN inventory_categories ic
+                ON ic.id = ia.category_id
+            WHERE ia.id = $1
+            FOR UPDATE OF ia
+            `,
+            [assetId]
+        );
 
-                FROM inventory_assets ia
-
-                INNER JOIN inventory_categories ic
-                    ON ic.id =
-                       ia.category_id
-
-                WHERE
-                    ia.id = $1
-
-                FOR UPDATE
-                `,
-                [
-                    assetId,
-                ]
-            );
-
-        if (
-            assetResult.rowCount ===
-            0
-        ) {
-            await client.query(
-                "ROLLBACK"
-            );
+        if (assetResult.rowCount === 0) {
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Asset not found.",
+                    message: "Asset not found.",
                 },
-                {
-                    status: 404,
-                }
+                { status: 404 }
             );
         }
 
-        const asset =
-            assetResult.rows[0];
+        const asset = assetResult.rows[0];
 
-        if (
-            asset.asset_status !==
-            "IN_STOCK"
-        ) {
-            await client.query(
-                "ROLLBACK"
-            );
+        if (asset.asset_status !== "IN_STOCK") {
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
@@ -520,9 +361,7 @@ export async function POST(
                     message:
                         "Only IN STOCK assets can be assigned.",
                 },
-                {
-                    status: 409,
-                }
+                { status: 409 }
             );
         }
 
@@ -530,35 +369,23 @@ export async function POST(
         // CHECK ACTIVE ASSIGNMENT
         // ==================================
 
-        const activeResult =
-            await client.query(
-                `
-                SELECT
-                    id
-
-                FROM inventory_assignments
-
-                WHERE
-                    asset_id = $1
-
-                    AND
-                    assignment_status =
-                        'ACTIVE'
-
-                LIMIT 1
-                `,
-                [
-                    assetId,
-                ]
-            );
+        const activeResult = await client.query(
+            `
+            SELECT id
+            FROM inventory_assignments
+            WHERE
+                asset_id = $1
+                AND assignment_status = 'ACTIVE'
+            LIMIT 1
+            `,
+            [assetId]
+        );
 
         if (
             activeResult.rowCount &&
             activeResult.rowCount > 0
         ) {
-            await client.query(
-                "ROLLBACK"
-            );
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
@@ -566,9 +393,7 @@ export async function POST(
                     message:
                         "This asset is already assigned to another user.",
                 },
-                {
-                    status: 409,
-                }
+                { status: 409 }
             );
         }
 
@@ -576,97 +401,74 @@ export async function POST(
         // PRIMARY COMPUTER
         // ==================================
 
-        if (
-            isPrimaryComputer
-        ) {
+        if (isPrimaryComputer) {
             await client.query(
                 `
                 UPDATE inventory_assignments
-
                 SET
-                    is_primary_computer =
-                        FALSE,
-
-                    updated_at =
-                        CURRENT_TIMESTAMP
-
+                    is_primary_computer = FALSE,
+                    updated_at = CURRENT_TIMESTAMP
                 WHERE
-                    inventory_user_id =
-                        $1
-
-                    AND
-                    assignment_status =
-                        'ACTIVE'
-
-                    AND
-                    is_primary_computer =
-                        TRUE
+                    inventory_user_id = $1
+                    AND assignment_status = 'ACTIVE'
+                    AND is_primary_computer = TRUE
                 `,
-                [
-                    inventoryUserId,
-                ]
+                [inventoryUserId]
             );
         }
 
         // ==================================
         // INSERT ASSIGNMENT
         // ==================================
+        // Today's date: actual timestamp
+        // Previous date: selected date at midnight
 
-        const assignmentResult =
-            await client.query(
-                `
-                INSERT INTO inventory_assignments (
-                    asset_id,
-                    inventory_user_id,
-                    assigned_by,
-                    assigned_at,
-                    assignment_status,
-                    is_primary_computer,
-                    remarks
-                )
+        const assignmentResult = await client.query(
+            `
+            INSERT INTO inventory_assignments (
+                asset_id,
+                inventory_user_id,
+                assigned_by,
+                assigned_at,
+                assignment_status,
+                is_primary_computer,
+                remarks
+            )
+            VALUES (
+                $1,
+                $2,
+                $3,
 
-                VALUES (
-                    $1,
-                    $2,
-                    $3,
+                CASE
+                    WHEN NULLIF($4, '')::date IS NULL
+                      OR NULLIF($4, '')::date = CURRENT_DATE
+                    THEN CURRENT_TIMESTAMP
+                    ELSE NULLIF($4, '')::timestamp
+                END,
 
-                    COALESCE(
-                        NULLIF(
-                            $4,
-                            ''
-                        )::date,
-                        CURRENT_TIMESTAMP
-                    ),
-
-                    'ACTIVE',
-                    $5,
-
-                    NULLIF(
-                        $6,
-                        ''
-                    )
-                )
-
-                RETURNING
-                    id::int AS id,
-                    asset_id::int
-                        AS asset_id,
-                    inventory_user_id::int
-                        AS inventory_user_id,
-                    assigned_at,
-                    assignment_status,
-                    is_primary_computer,
-                    remarks
-                `,
-                [
-                    assetId,
-                    inventoryUserId,
-                    admin.id,
-                    assignedDate,
-                    isPrimaryComputer,
-                    remarks,
-                ]
-            );
+                'ACTIVE',
+                $5,
+                NULLIF($6, '')
+            )
+            RETURNING
+                id::int AS id,
+                asset_id::int AS asset_id,
+                inventory_user_id::int
+                    AS inventory_user_id,
+                assigned_at,
+                assignment_status,
+                is_primary_computer,
+                remarks
+            `,
+            [
+                assetId,
+                inventoryUserId,
+                admin.id,
+                assignedDate,
+                isPrimaryComputer,
+                remarks,
+            ]
+        );
 
         // ==================================
         // UPDATE ASSET STATUS
@@ -675,27 +477,17 @@ export async function POST(
         await client.query(
             `
             UPDATE inventory_assets
-
             SET
-                asset_status =
-                    'ASSIGNED',
-
-                updated_at =
-                    CURRENT_TIMESTAMP
-
+                asset_status = 'ASSIGNED',
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = $1
             `,
-            [
-                assetId,
-            ]
+            [assetId]
         );
 
-        await client.query(
-            "COMMIT"
-        );
+        await client.query("COMMIT");
 
-        const assignment =
-            assignmentResult.rows[0];
+        const assignment = assignmentResult.rows[0];
 
         // ==================================
         // AUDIT
@@ -703,57 +495,29 @@ export async function POST(
 
         try {
             await writeAuditLog({
-                userId:
-                    admin.id,
-
-                action:
-                    "ASSIGN_INVENTORY_ASSET",
-
-                module:
-                    "INVENTORY",
-
-                recordType:
-                    "INVENTORY_ASSIGNMENT",
-
-                recordId:
-                    assignment.id,
+                userId: admin.id,
+                action: "ASSIGN_INVENTORY_ASSET",
+                module: "INVENTORY",
+                recordType: "INVENTORY_ASSIGNMENT",
+                recordId: assignment.id,
 
                 description:
                     `Assigned asset "${asset.asset_code}" to "${inventoryUser.full_name}".`,
 
                 metadata: {
-                    assetId:
-                        asset.id,
-
-                    assetCode:
-                        asset.asset_code,
-
-                    categoryName:
-                        asset.category_name,
-
-                    inventoryUserId:
-                        inventoryUser.id,
-
-                    employeeId:
-                        inventoryUser.employee_id,
-
-                    userName:
-                        inventoryUser.full_name,
-
-                    department:
-                        inventoryUser.department,
-
+                    assetId: asset.id,
+                    assetCode: asset.asset_code,
+                    categoryName: asset.category_name,
+                    inventoryUserId: inventoryUser.id,
+                    employeeId: inventoryUser.employee_id,
+                    userName: inventoryUser.full_name,
+                    department: inventoryUser.department,
                     isPrimaryComputer,
                 },
 
-                ipAddress:
-                    getIpAddress(
-                        request
-                    ),
+                ipAddress: getIpAddress(request),
             });
-        } catch (
-        auditError
-        ) {
+        } catch (auditError) {
             console.error(
                 "Assignment audit log error:",
                 auditError
@@ -763,22 +527,15 @@ export async function POST(
         return Response.json(
             {
                 success: true,
-
-                message:
-                    "Asset assigned successfully.",
-
+                message: "Asset assigned successfully.",
                 assignment,
             },
-            {
-                status: 201,
-            }
+            { status: 201 }
         );
 
     } catch (error) {
         try {
-            await client.query(
-                "ROLLBACK"
-            );
+            await client.query("ROLLBACK");
         } catch {
             // Ignore rollback error
         }
@@ -788,36 +545,27 @@ export async function POST(
             error
         );
 
-        const databaseError =
-            error as {
-                code?: string;
-            };
+        const databaseError = error as {
+            code?: string;
+        };
 
-        if (
-            databaseError.code ===
-            "23505"
-        ) {
+        if (databaseError.code === "23505") {
             return Response.json(
                 {
                     success: false,
                     message:
                         "This asset already has an active assignment.",
                 },
-                {
-                    status: 409,
-                }
+                { status: 409 }
             );
         }
 
         return Response.json(
             {
                 success: false,
-                message:
-                    "Unable to assign asset.",
+                message: "Unable to assign asset.",
             },
-            {
-                status: 500,
-            }
+            { status: 500 }
         );
 
     } finally {

@@ -8,6 +8,7 @@ import {
     type ChangeEvent,
     type FormEvent,
 } from "react";
+import * as XLSX from "xlsx";
 
 type Warranty = {
     id: string;
@@ -59,33 +60,21 @@ const fields: {
     required?: boolean;
     type?: string;
 }[] = [
-    { key: "product_id", label: "Asset ID", required: true },
-    { key: "product_name", label: "Product Name", required: true },
-    { key: "serial", label: "Serial" },
-    { key: "employee_id", label: "Employee ID" },
-    { key: "name", label: "User Name" },
-    { key: "designation", label: "Designation" },
-    { key: "dept", label: "Dept" },
-    { key: "contact", label: "Contact", type: "tel" },
-    { key: "number_desk_location", label: "Desk Location" },
-    { key: "invoice_no", label: "Invoice No" },
-    { key: "supplier_name", label: "Supplier Name" },
-    {
-        key: "supplier_contact",
-        label: "Supplier Contact",
-        type: "tel",
-    },
-    {
-        key: "start_date",
-        label: "Warranty Start Date",
-        type: "date",
-    },
-    {
-        key: "end_date",
-        label: "Warranty End Date",
-        type: "date",
-    },
-];
+        { key: "product_id", label: "Asset ID" },
+        { key: "product_name", label: "Product Name", required: true },
+        { key: "serial", label: "Serial" },
+        { key: "employee_id", label: "Employee ID" },
+        { key: "name", label: "User Name" },
+        { key: "designation", label: "Designation" },
+        { key: "dept", label: "Dept" },
+        { key: "contact", label: "Contact", type: "tel" },
+        { key: "number_desk_location", label: "Desk Location" },
+        { key: "invoice_no", label: "Invoice No" },
+        { key: "supplier_name", label: "Supplier Name" },
+        { key: "supplier_contact", label: "Supplier Contact", type: "tel" },
+        { key: "start_date", label: "Warranty Start Date", type: "date" },
+        { key: "end_date", label: "Warranty End Date", type: "date" },
+    ];
 
 const columns = [
     "Asset ID",
@@ -108,6 +97,17 @@ const columns = [
     "Action",
 ];
 
+const exportHeaders = columns.slice(0, -1);
+
+const inputClass =
+    "w-full rounded border border-gray-300 bg-white " +
+    "px-3 py-2 text-sm text-gray-900 outline-none " +
+    "focus:border-[#d4af37] focus:ring-1 focus:ring-[#d4af37]";
+
+const cellClass =
+    "border-b border-gray-200 px-2 py-3 " +
+    "text-center align-top text-xs text-gray-900";
+
 function emptyForm(): FormFields {
     return {
         product_id: "",
@@ -127,59 +127,120 @@ function emptyForm(): FormFields {
     };
 }
 
-function displayDate(value: string) {
+function displayDate(value: string): string {
     if (!value) return "—";
 
     const [year, month, day] = value.split("-");
-    return `${day}-${month}-${year}`;
+
+    return year && month && day
+        ? `${day}-${month}-${year}`
+        : value;
 }
 
 function warrantyPeriod(
     startDate: string,
     endDate: string
-) {
+): string {
     if (!startDate || !endDate) return "—";
     if (endDate < startDate) return "Invalid dates";
 
     const start = Date.parse(`${startDate}T00:00:00Z`);
     const end = Date.parse(`${endDate}T00:00:00Z`);
 
-    if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    if (
+        !Number.isFinite(start) ||
+        !Number.isFinite(end)
+    ) {
         return "Invalid dates";
     }
 
-    const days = Math.round((end - start) / 86400000);
-
-    return `${days.toLocaleString()} Days`;
+    return `${Math.round(
+        (end - start) / 86400000
+    ).toLocaleString()} Days`;
 }
 
-function invoiceUrl(id: string) {
+function invoiceUrl(id: string): string {
     return `${API}/${encodeURIComponent(id)}/invoice`;
 }
 
-const inputClass =
-    "w-full rounded border border-gray-300 bg-white " +
-    "px-3 py-2 text-sm text-gray-900 outline-none " +
-    "focus:border-[#d4af37] focus:ring-1 focus:ring-[#d4af37]";
+function displayText(value: unknown): string {
+    return String(value ?? "").trim() || "—";
+}
 
-const cellClass = "px-2 py-3 align-top text-xs text-gray-900";
+function escapeHtml(value: unknown): string {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function today(): string {
+    const date = new Date();
+
+    return [
+        date.getFullYear(),
+        String(date.getMonth() + 1).padStart(2, "0"),
+        String(date.getDate()).padStart(2, "0"),
+    ].join("-");
+}
+
+function exportRow(row: Warranty): string[] {
+    return [
+        row.product_id || "",
+        row.product_name || "",
+        row.serial || "",
+        row.employee_id || "",
+        row.name || "",
+        row.designation || "",
+        row.dept || "",
+        row.contact || "",
+        row.number_desk_location || "",
+        row.invoice_no || "",
+        row.supplier_name || "",
+        row.supplier_contact || "",
+        row.invoice_scan_copy ? "Attached" : "Not Attached",
+        row.start_date ? displayDate(row.start_date) : "",
+        row.end_date ? displayDate(row.end_date) : "",
+        row.duration_days === null
+            ? ""
+            : `${row.duration_days} Days`,
+        row.issue_by || row.entry_by || "",
+    ];
+}
+
+async function readJson(response: Response) {
+    const contentType =
+        response.headers.get("content-type") || "";
+
+    if (!contentType.includes("application/json")) {
+        throw new Error(
+            `Server returned HTTP ${response.status}. ` +
+            "Check the Next.js terminal."
+        );
+    }
+
+    return response.json();
+}
 
 export default function WarrantyClient() {
     const [rows, setRows] = useState<Warranty[]>([]);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
-    const [deletingId, setDeletingId] = useState<string | null>(null);
+    const [deletingId, setDeletingId] =
+        useState<string | null>(null);
 
     const [search, setSearch] = useState("");
     const [filter, setFilter] = useState("ALL");
-
     const [form, setForm] = useState<FormFields>(emptyForm);
-    const [editingId, setEditingId] = useState<string | null>(null);
-    const [showForm, setShowForm] = useState(false);
 
+    const [editingId, setEditingId] =
+        useState<string | null>(null);
+
+    const [showForm, setShowForm] = useState(false);
     const [invoiceFile, setInvoiceFile] =
         useState<File | null>(null);
-
     const [fileInputKey, setFileInputKey] = useState(0);
     const [existingInvoice, setExistingInvoice] = useState(false);
 
@@ -198,7 +259,7 @@ export default function WarrantyClient() {
                 cache: "no-store",
             });
 
-            const result = await response.json();
+            const result = await readJson(response);
 
             if (!response.ok) {
                 throw new Error(
@@ -206,7 +267,11 @@ export default function WarrantyClient() {
                 );
             }
 
-            setRows(result.warranties || []);
+            setRows(
+                Array.isArray(result.warranties)
+                    ? result.warranties
+                    : []
+            );
         } catch (err) {
             setError(
                 err instanceof Error
@@ -228,7 +293,7 @@ export default function WarrantyClient() {
 
     function resetFile() {
         setInvoiceFile(null);
-        setFileInputKey((key) => key + 1);
+        setFileInputKey((value) => value + 1);
     }
 
     function addRecord() {
@@ -269,7 +334,6 @@ export default function WarrantyClient() {
 
         setExistingInvoice(Boolean(row.invoice_scan_copy));
         resetFile();
-
         setShowForm(true);
         setError("");
         setMessage("");
@@ -291,7 +355,7 @@ export default function WarrantyClient() {
     }
 
     // ========================================
-    // INVOICE FILE SELECTION
+    // FILE SELECTION
     // ========================================
 
     function onFileChange(
@@ -328,39 +392,21 @@ export default function WarrantyClient() {
     }
 
     // ========================================
-    // JSON RESPONSE HELPER
-    // ========================================
-
-    async function readJson(response: Response) {
-        const contentType =
-            response.headers.get("content-type") || "";
-
-        if (!contentType.includes("application/json")) {
-            throw new Error(
-                `Server returned HTTP ${response.status}. ` +
-                "Check the Next.js terminal for details."
-            );
-        }
-
-        return response.json();
-    }
-
-    // ========================================
-    // DELETE RECORD
-    // Correctly placed inside WarrantyClient
-    // but outside readJson()
+    // DELETE
     // ========================================
 
     async function deleteRecord(row: Warranty) {
-        const confirmed = window.confirm(
-            `Permanently delete this warranty record?\n\n` +
-            `Asset ID: ${row.product_id}\n` +
-            `Product: ${row.product_name}\n\n` +
-            `The attached invoice will also be deleted.\n` +
-            `This action cannot be undone.`
-        );
-
-        if (!confirmed) return;
+        if (
+            !window.confirm(
+                `Permanently delete this warranty record?\n\n` +
+                `Asset ID: ${row.product_id}\n` +
+                `Product: ${row.product_name}\n\n` +
+                "The attached invoice will also be deleted.\n" +
+                "This action cannot be undone."
+            )
+        ) {
+            return;
+        }
 
         setDeletingId(row.id);
         setError("");
@@ -369,9 +415,7 @@ export default function WarrantyClient() {
         try {
             const response = await fetch(
                 `${API}?id=${encodeURIComponent(row.id)}`,
-                {
-                    method: "DELETE",
-                }
+                { method: "DELETE" }
             );
 
             const result = await readJson(response);
@@ -389,16 +433,16 @@ export default function WarrantyClient() {
                 resetFile();
             }
 
+            await loadRecords();
+
             setMessage(
                 "Warranty record deleted successfully."
             );
-
-            await loadRecords();
         } catch (err) {
             setError(
                 err instanceof Error
                     ? err.message
-                    : "Unable to delete warranty record."
+                    : "Unable to delete warranty record"
             );
         } finally {
             setDeletingId(null);
@@ -406,7 +450,7 @@ export default function WarrantyClient() {
     }
 
     // ========================================
-    // UPLOAD INVOICE
+    // INVOICE UPLOAD
     // ========================================
 
     async function uploadInvoice(
@@ -434,13 +478,15 @@ export default function WarrantyClient() {
     }
 
     // ========================================
-    // SAVE / UPDATE RECORD
+    // SAVE / UPDATE
     // ========================================
 
     async function saveRecord(
         event: FormEvent<HTMLFormElement>
     ) {
         event.preventDefault();
+
+        if (saving) return;
 
         if (
             form.start_date &&
@@ -486,14 +532,24 @@ export default function WarrantyClient() {
                 );
             }
 
-            // Avoid duplicate records if upload fails.
+            // Preserve saved record if upload fails.
             setEditingId(savedId);
+
+            if (result.asset_id) {
+                setForm((previous) => ({
+                    ...previous,
+                    product_id: String(result.asset_id),
+                }));
+            }
 
             const hadInvoice = Boolean(invoiceFile);
 
             if (invoiceFile) {
                 try {
-                    await uploadInvoice(savedId, invoiceFile);
+                    await uploadInvoice(
+                        savedId,
+                        invoiceFile
+                    );
                 } catch (uploadError) {
                     setError(
                         "Warranty details saved, but invoice " +
@@ -516,13 +572,13 @@ export default function WarrantyClient() {
             setExistingInvoice(false);
             resetFile();
 
+            await loadRecords();
+
             setMessage(
                 hadInvoice
                     ? "Asset warranty and invoice saved successfully."
                     : "Asset warranty saved successfully."
             );
-
-            await loadRecords();
         } catch (err) {
             setError(
                 err instanceof Error
@@ -543,7 +599,7 @@ export default function WarrantyClient() {
             filter === "ALL" ||
             row.warranty_status === filter;
 
-        const text = [
+        const searchable = [
             row.product_id,
             row.product_name,
             row.serial,
@@ -563,7 +619,7 @@ export default function WarrantyClient() {
 
         return (
             statusMatch &&
-            text.includes(
+            searchable.includes(
                 search.trim().toLowerCase()
             )
         );
@@ -571,20 +627,229 @@ export default function WarrantyClient() {
 
     const counts = {
         active: rows.filter(
-            (r) => r.warranty_status === "ACTIVE"
+            (row) => row.warranty_status === "ACTIVE"
         ).length,
-
         expiring: rows.filter(
-            (r) => r.warranty_status === "EXPIRING_SOON"
+            (row) => row.warranty_status === "EXPIRING_SOON"
         ).length,
-
         expired: rows.filter(
-            (r) => r.warranty_status === "EXPIRED"
+            (row) => row.warranty_status === "EXPIRED"
         ).length,
     };
 
     // ========================================
-    // PAGE UI
+    // EXPORT EXCEL
+    // ========================================
+
+    function exportExcel() {
+        if (!filtered.length) return;
+
+        try {
+            const sheet = XLSX.utils.aoa_to_sheet([
+                exportHeaders,
+                ...filtered.map(exportRow),
+            ]);
+
+            sheet["!cols"] = [
+                { wch: 12 },
+                { wch: 26 },
+                { wch: 25 },
+                { wch: 18 },
+                { wch: 24 },
+                { wch: 22 },
+                { wch: 18 },
+                { wch: 18 },
+                { wch: 25 },
+                { wch: 20 },
+                { wch: 24 },
+                { wch: 20 },
+                { wch: 18 },
+                { wch: 19 },
+                { wch: 19 },
+                { wch: 18 },
+                { wch: 22 },
+            ];
+
+            if (sheet["!ref"]) {
+                sheet["!autofilter"] = {
+                    ref: sheet["!ref"],
+                };
+            }
+
+            // Preserve identifiers and phone numbers.
+            for (let r = 1; r <= filtered.length; r++) {
+                for (const c of [0, 2, 3, 7, 9, 11]) {
+                    const address =
+                        XLSX.utils.encode_cell({ r, c });
+
+                    if (sheet[address]) {
+                        sheet[address].t = "s";
+                        sheet[address].v =
+                            String(sheet[address].v ?? "");
+                    }
+                }
+            }
+
+            const workbook = XLSX.utils.book_new();
+
+            XLSX.utils.book_append_sheet(
+                workbook,
+                sheet,
+                "Warranty Records"
+            );
+
+            XLSX.writeFile(
+                workbook,
+                `ATG_Warranty_${filter}_${today()}.xlsx`
+            );
+        } catch (err) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Excel export failed"
+            );
+        }
+    }
+
+    // ========================================
+    // EXPORT PDF - A4 LANDSCAPE PRINT VIEW
+    // ========================================
+
+    function exportPDF() {
+        if (!filtered.length) return;
+
+        const popup = window.open("", "_blank");
+
+        if (!popup) {
+            setError(
+                "Allow pop-ups to open the PDF print view."
+            );
+            return;
+        }
+
+        const headings = exportHeaders.map(
+            (heading) =>
+                `<th>${escapeHtml(heading)}</th>`
+        ).join("");
+
+        const tableRows = filtered.map((row) => {
+            const cells = exportRow(row);
+
+            return `
+                <tr>
+                    ${cells.map(
+                (value) =>
+                    `<td>${escapeHtml(value)}</td>`
+            ).join("")}
+                </tr>
+            `;
+        }).join("");
+
+        const printHTML = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ATG Asset Warranty Report</title>
+<style>
+    @page {
+        size: A4 landscape;
+        margin: 8mm;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+        margin: 0;
+        padding: 0;
+        font-family: Arial, sans-serif;
+        color: #111;
+        background: white;
+    }
+    h1 {
+        margin: 0;
+        font-size: 14pt;
+        text-align: center;
+    }
+    h2 {
+        margin: 4px 0 10px;
+        font-size: 10pt;
+        text-align: center;
+    }
+    .report { width: 100%; }
+    .meta {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 8px;
+        font-size: 7pt;
+    }
+    table {
+        width: 100%;
+        table-layout: fixed;
+        border-collapse: collapse;
+        font-size: 5.4pt;
+    }
+    th, td {
+        border: 0.6pt solid #444;
+        padding: 3px 2px;
+        text-align: center;
+        vertical-align: middle;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+        white-space: pre-wrap;
+    }
+    th {
+        background: #111 !important;
+        color: white !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+    thead { display: table-header-group; }
+    tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+    .controls {
+        text-align: center;
+        padding: 10px;
+    }
+    .controls button {
+        padding: 8px 18px;
+        cursor: pointer;
+    }
+    @media print {
+        .controls { display: none; }
+    }
+</style>
+</head>
+<body>
+<div class="report">
+    <div class="controls">
+        <button onclick="window.print()">
+            Print / Save as PDF
+        </button>
+    </div>
+    <h1>AUKO-TEX GROUP</h1>
+    <h2>IT Asset &amp; Warranty Register</h2>
+    <div class="meta">
+        <span>Filter: ${escapeHtml(filter)}</span>
+        <span>Records: ${filtered.length}</span>
+        <span>Date: ${escapeHtml(today())}</span>
+    </div>
+    <table>
+        <thead><tr>${headings}</tr></thead>
+        <tbody>${tableRows}</tbody>
+    </table>
+</div>
+</body>
+</html>`;
+
+        popup.document.open();
+        popup.document.write(printHTML);
+        popup.document.close();
+        popup.focus();
+    }
+
+    // ========================================
+    // PAGE
     // ========================================
 
     return (
@@ -597,13 +862,11 @@ export default function WarrantyClient() {
                         <p className="text-xs font-bold uppercase tracking-widest text-[#d4af37]">
                             Auko-Tex Group
                         </p>
-
                         <h1 className="mt-1 text-xl font-bold text-white sm:text-2xl">
-                            IT Asset & Warranty Register
+                            IT Asset &amp; Warranty Register
                         </h1>
-
                         <p className="mt-1 text-sm text-gray-300">
-                            Asset, Employee, Invoice & Warranty Tracking
+                            Asset, Employee, Invoice &amp; Warranty Tracking
                         </p>
                     </div>
 
@@ -632,70 +895,69 @@ export default function WarrantyClient() {
                             <p className="text-xs font-semibold text-gray-600">
                                 {label}
                             </p>
-
-                            <p className="mt-2 text-2xl font-bold text-gray-900">
+                            <p className="mt-2 text-2xl font-bold">
                                 {value}
                             </p>
                         </div>
                     ))}
                 </div>
 
-                {/* SEARCH AND FILTER */}
-                <div className="flex flex-wrap gap-3 rounded border border-gray-200 bg-white p-4">
+                {/* SEARCH, FILTER AND EXPORT */}
+                <div className="flex flex-wrap items-center gap-3 rounded border border-gray-200 bg-white p-4">
                     <input
                         type="search"
                         value={search}
-                        onChange={(e) =>
-                            setSearch(e.target.value)
+                        onChange={(event) =>
+                            setSearch(event.target.value)
                         }
                         placeholder="Search asset, serial, employee, supplier..."
-                        className={`${inputClass} min-w-0 flex-1 sm:min-w-[250px]`}
+                        className={`${inputClass} min-w-0 flex-1 sm:min-w-[240px]`}
                     />
 
                     <select
                         value={filter}
-                        onChange={(e) =>
-                            setFilter(e.target.value)
+                        onChange={(event) =>
+                            setFilter(event.target.value)
                         }
-                        className={`${inputClass} sm:w-52`}
+                        className={`${inputClass} sm:w-48`}
                         aria-label="Warranty status filter"
                     >
-                        <option value="ALL">
-                            All Warranties
-                        </option>
-
-                        <option value="ACTIVE">
-                            Active
-                        </option>
-
-                        <option value="EXPIRING_SOON">
-                            Expiring Soon
-                        </option>
-
-                        <option value="EXPIRED">
-                            Expired
-                        </option>
-
-                        <option value="UNKNOWN">
-                            No Expiry Date
-                        </option>
+                        <option value="ALL">All Warranties</option>
+                        <option value="ACTIVE">Active</option>
+                        <option value="EXPIRING_SOON">Expiring Soon</option>
+                        <option value="EXPIRED">Expired</option>
+                        <option value="UNKNOWN">No Expiry Date</option>
                     </select>
 
                     <button
                         type="button"
                         onClick={() => void loadRecords()}
-                        disabled={
-                            loading ||
-                            saving ||
-                            deletingId !== null
-                        }
+                        disabled={loading || saving || deletingId !== null}
                         className="rounded border border-gray-300 px-4 py-2 text-sm font-semibold disabled:opacity-50"
                     >
                         Refresh
                     </button>
+
+                    <button
+                        type="button"
+                        onClick={exportExcel}
+                        disabled={loading || filtered.length === 0}
+                        className="rounded border border-green-600 bg-green-50 px-4 py-2 text-sm font-bold text-green-800 hover:bg-green-100 disabled:opacity-50"
+                    >
+                        Export Excel
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={exportPDF}
+                        disabled={loading || filtered.length === 0}
+                        className="rounded border border-red-600 bg-red-50 px-4 py-2 text-sm font-bold text-red-800 hover:bg-red-100 disabled:opacity-50"
+                    >
+                        Export PDF
+                    </button>
                 </div>
 
-                {/* ERROR MESSAGE */}
+                {/* MESSAGES */}
                 {error && (
                     <div
                         role="alert"
@@ -705,7 +967,6 @@ export default function WarrantyClient() {
                     </div>
                 )}
 
-                {/* SUCCESS MESSAGE */}
                 {message && (
                     <div
                         role="status"
@@ -729,7 +990,7 @@ export default function WarrantyClient() {
                                 type="button"
                                 onClick={closeForm}
                                 disabled={saving}
-                                className="text-sm font-semibold text-gray-600 disabled:opacity-50"
+                                className="text-sm font-semibold text-gray-600"
                             >
                                 Close
                             </button>
@@ -739,7 +1000,6 @@ export default function WarrantyClient() {
                             onSubmit={saveRecord}
                             className="space-y-5"
                         >
-                            {/* INPUT FIELDS */}
                             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                                 {fields.map((field) => (
                                     <div key={field.key}>
@@ -753,44 +1013,49 @@ export default function WarrantyClient() {
 
                                         <input
                                             id={field.key}
-                                            type={
-                                                field.type || "text"
-                                            }
-                                            required={
-                                                field.required
-                                            }
+                                            type={field.type || "text"}
+                                            required={field.required}
                                             disabled={saving}
+                                            readOnly={
+                                                field.key === "product_id"
+                                            }
+                                            placeholder={
+                                                field.key === "product_id" &&
+                                                    !editingId
+                                                    ? "Auto-generated on Save"
+                                                    : undefined
+                                            }
                                             maxLength={
                                                 field.type === "date"
                                                     ? undefined
                                                     : field.key === "number_desk_location"
-                                                    ? 1000
-                                                    : field.key === "product_id"
-                                                    ? 100
-                                                    : field.key === "employee_id" ||
-                                                      field.key === "contact" ||
-                                                      field.key === "supplier_contact"
-                                                    ? 50
-                                                    : field.key === "invoice_no"
-                                                    ? 150
-                                                    : 200
+                                                        ? 1000
+                                                        : field.key === "product_id"
+                                                            ? 100
+                                                            : ["employee_id", "contact", "supplier_contact"].includes(field.key)
+                                                                ? 50
+                                                                : field.key === "invoice_no"
+                                                                    ? 150
+                                                                    : 200
                                             }
-                                            value={
-                                                form[field.key]
-                                            }
-                                            onChange={(e) =>
-                                                setForm((prev) => ({
-                                                    ...prev,
+                                            value={form[field.key]}
+                                            onChange={(event) =>
+                                                setForm((previous) => ({
+                                                    ...previous,
                                                     [field.key]:
-                                                        e.target.value,
+                                                        event.target.value,
                                                 }))
                                             }
-                                            className={inputClass}
+                                            className={
+                                                inputClass +
+                                                (field.key === "product_id"
+                                                    ? " bg-gray-100 font-bold text-gray-600"
+                                                    : "")
+                                            }
                                         />
                                     </div>
                                 ))}
 
-                                {/* WARRANTY PERIOD */}
                                 <div>
                                     <label className="mb-1 block text-xs font-semibold text-gray-700">
                                         Warranty Period
@@ -807,18 +1072,16 @@ export default function WarrantyClient() {
                                 </div>
                             </div>
 
-                            {/* AUTOMATIC ISSUE BY */}
                             <p className="text-xs text-gray-600">
-                                Issue By is automatically recorded
-                                from the logged-in administrator
-                                when the record is created.
+                                Asset ID and Issue By are generated automatically
+                                when a record is first saved.
                             </p>
 
                             {/* INVOICE UPLOAD */}
                             <div className="rounded border border-gray-200 bg-gray-50 p-4">
                                 <label
                                     htmlFor="invoice-upload"
-                                    className="mb-2 block text-sm font-bold text-gray-900"
+                                    className="mb-2 block text-sm font-bold"
                                 >
                                     Invoice Scan Copy
                                 </label>
@@ -879,13 +1142,12 @@ export default function WarrantyClient() {
                                 </p>
                             )}
 
-                            {/* FORM ACTIONS */}
                             <div className="flex justify-end gap-3 border-t border-gray-200 pt-4">
                                 <button
                                     type="button"
                                     onClick={closeForm}
                                     disabled={saving}
-                                    className="rounded border border-gray-300 px-4 py-2 text-sm font-semibold disabled:opacity-50"
+                                    className="rounded border border-gray-300 px-4 py-2 text-sm font-semibold"
                                 >
                                     Cancel
                                 </button>
@@ -898,35 +1160,34 @@ export default function WarrantyClient() {
                                     {saving
                                         ? "Saving..."
                                         : editingId
-                                        ? "Update Asset Warranty"
-                                        : "Save Asset Warranty"}
+                                            ? "Update Asset Warranty"
+                                            : "Save Asset Warranty"}
                                 </button>
                             </div>
                         </form>
                     </section>
                 )}
 
-                {/* WARRANTY RECORDS TABLE */}
+                {/* WARRANTY TABLE */}
                 <section className="overflow-hidden rounded border border-gray-200 bg-white shadow-sm">
                     <div className="flex items-center justify-between border-b p-4">
                         <h2 className="font-bold">
-                            Asset & Warranty Records
+                            Asset &amp; Warranty Records
                         </h2>
-
                         <span className="text-xs text-gray-600">
                             {filtered.length} records
                         </span>
                     </div>
 
                     <div className="overflow-x-auto">
-                        <table className="w-full min-w-[1900px] border-collapse text-left">
+                        <table className="w-full min-w-[1900px] border-collapse text-center">
                             <thead className="bg-[#111111] text-white">
                                 <tr>
                                     {columns.map((column) => (
                                         <th
                                             key={column}
                                             scope="col"
-                                            className="border-r border-gray-700 px-2 py-3 text-xs font-semibold"
+                                            className="border-r border-gray-700 px-2 py-3 text-center text-xs font-semibold"
                                         >
                                             {column}
                                         </th>
@@ -938,7 +1199,7 @@ export default function WarrantyClient() {
                                 {loading ? (
                                     <tr>
                                         <td
-                                            colSpan={18}
+                                            colSpan={columns.length}
                                             className="p-8 text-center text-sm"
                                         >
                                             Loading records...
@@ -947,7 +1208,7 @@ export default function WarrantyClient() {
                                 ) : filtered.length === 0 ? (
                                     <tr>
                                         <td
-                                            colSpan={18}
+                                            colSpan={columns.length}
                                             className="p-8 text-center text-sm text-gray-500"
                                         >
                                             No records found.
@@ -957,7 +1218,7 @@ export default function WarrantyClient() {
                                     filtered.map((row) => (
                                         <tr
                                             key={row.id}
-                                            className="border-b border-gray-200 hover:bg-amber-50"
+                                            className="hover:bg-amber-50"
                                         >
                                             {[
                                                 row.product_id,
@@ -977,17 +1238,14 @@ export default function WarrantyClient() {
                                                     key={index}
                                                     className={cellClass}
                                                 >
-                                                    {value || "—"}
+                                                    {displayText(value)}
                                                 </td>
                                             ))}
 
-                                            {/* INVOICE */}
                                             <td className={cellClass}>
                                                 {row.invoice_scan_copy ? (
                                                     <a
-                                                        href={invoiceUrl(
-                                                            row.id
-                                                        )}
+                                                        href={invoiceUrl(row.id)}
                                                         target="_blank"
                                                         rel="noopener noreferrer"
                                                         className="whitespace-nowrap font-semibold text-blue-700 hover:underline"
@@ -999,42 +1257,28 @@ export default function WarrantyClient() {
                                                 )}
                                             </td>
 
-                                            {/* WARRANTY DATES */}
-                                            <td
-                                                className={`${cellClass} whitespace-nowrap`}
-                                            >
-                                                {displayDate(
-                                                    row.start_date
-                                                )}
+                                            <td className={`${cellClass} whitespace-nowrap`}>
+                                                {displayDate(row.start_date)}
                                             </td>
 
-                                            <td
-                                                className={`${cellClass} whitespace-nowrap`}
-                                            >
-                                                {displayDate(
-                                                    row.end_date
-                                                )}
+                                            <td className={`${cellClass} whitespace-nowrap`}>
+                                                {displayDate(row.end_date)}
                                             </td>
 
-                                            {/* PERIOD */}
-                                            <td
-                                                className={`${cellClass} whitespace-nowrap`}
-                                            >
+                                            <td className={`${cellClass} whitespace-nowrap`}>
                                                 {row.duration_days === null
                                                     ? "—"
                                                     : `${row.duration_days} Days`}
                                             </td>
 
-                                            {/* ISSUE BY */}
                                             <td className={cellClass}>
                                                 {row.issue_by ||
                                                     row.entry_by ||
                                                     "—"}
                                             </td>
 
-                                            {/* EDIT / DELETE */}
                                             <td className={cellClass}>
-                                                <div className="flex items-center gap-3 whitespace-nowrap">
+                                                <div className="flex items-center justify-center gap-3 whitespace-nowrap">
                                                     <button
                                                         type="button"
                                                         onClick={() =>

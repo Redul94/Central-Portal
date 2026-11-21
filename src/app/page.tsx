@@ -618,6 +618,46 @@ export default async function HomePage() {
 
           )}
 
+          {/* IT PENDING JOB LIST */}
+
+          {session && (
+            <Link
+              href="/pending-list"
+              className="
+      group
+      flex
+      min-h-[210px]
+      flex-col
+      rounded-xl
+      border
+      border-gray-200
+      bg-white
+      p-5
+      shadow-sm
+      transition
+      hover:-translate-y-1
+      hover:border-[#d4af37]
+      hover:shadow-md
+      sm:p-6
+      lg:p-7
+    "
+            >
+              <h3 className="text-lg font-bold text-gray-900 sm:text-xl">
+                IT Pending List
+              </h3>
+
+              <p className="mt-3 text-sm leading-6 text-gray-600 sm:text-base">
+                Monitor pending IT jobs, weekly progress, priorities,
+                responsible persons and recovery plans.
+              </p>
+
+              <p className="mt-auto pt-6 font-semibold text-[#d89500]">
+                Open Module →
+              </p>
+            </Link>
+          )}
+
+
         </div>
 
         {/* ================================= */}
@@ -690,6 +730,7 @@ export default async function HomePage() {
           </div>
 
         )}
+
 
       </div>
 

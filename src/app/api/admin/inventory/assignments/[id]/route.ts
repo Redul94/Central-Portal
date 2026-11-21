@@ -1,5 +1,5 @@
-import { cookies } from "next/headers";
 
+import { cookies } from "next/headers";
 import { db } from "@/lib/db";
 import { verifySessionToken } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
@@ -12,66 +12,45 @@ export const dynamic = "force-dynamic";
 // ==========================================
 
 async function getAdmin() {
-    const cookieStore =
-        await cookies();
+    const cookieStore = await cookies();
 
     const token =
-        cookieStore.get(
-            "auko_session"
-        )?.value;
+        cookieStore.get("auko_session")?.value;
 
     if (!token) {
         return null;
     }
 
-    const session =
-        await verifySessionToken(
-            token
-        );
+    const session = await verifySessionToken(token);
 
     if (!session) {
         return null;
     }
 
-    const result =
-        await db.query(
-            `
-            SELECT
-                id::int AS id,
-                employee_id,
-                full_name,
-                role,
-                account_status
+    const result = await db.query(
+        `
+        SELECT
+            id::int AS id,
+            employee_id,
+            full_name,
+            role,
+            account_status
+        FROM portal_users
+        WHERE id = $1
+        LIMIT 1
+        `,
+        [session.userId]
+    );
 
-            FROM portal_users
-
-            WHERE id = $1
-
-            LIMIT 1
-            `,
-            [
-                session.userId,
-            ]
-        );
-
-    if (
-        result.rowCount === 0
-    ) {
+    if (result.rowCount === 0) {
         return null;
     }
 
-    const admin =
-        result.rows[0];
+    const admin = result.rows[0];
 
     if (
-        admin.account_status !==
-        "ACTIVE" ||
-        ![
-            "ADMIN",
-            "SUPER_ADMIN",
-        ].includes(
-            admin.role
-        )
+        admin.account_status !== "ACTIVE" ||
+        !["ADMIN", "SUPER_ADMIN"].includes(admin.role)
     ) {
         return null;
     }
@@ -80,120 +59,83 @@ async function getAdmin() {
 }
 
 // ==========================================
-// IP
+// IP ADDRESS
 // ==========================================
 
-function getIpAddress(
-    request: Request
-) {
+function getIpAddress(request: Request) {
     const forwarded =
-        request.headers.get(
-            "x-forwarded-for"
-        );
+        request.headers.get("x-forwarded-for");
 
     if (forwarded) {
-        return forwarded
-            .split(",")[0]
-            .trim();
+        return forwarded.split(",")[0].trim();
     }
 
-    return (
-        request.headers.get(
-            "x-real-ip"
-        ) || null
-    );
+    return request.headers.get("x-real-ip") || null;
 }
 
 // ==========================================
 // PATCH ASSIGNMENT
-//
-// ACTION:
-// RETURN
-// TRANSFER
+// ACTION: RETURN / TRANSFER
 // ==========================================
 
 export async function PATCH(
     request: Request,
     context: {
-        params: Promise<{
-            id: string;
-        }>;
+        params: Promise<{ id: string }>;
     }
 ) {
-    const client =
-        await db.connect();
+    const client = await db.connect();
 
     try {
-        const admin =
-            await getAdmin();
+        const admin = await getAdmin();
 
         if (!admin) {
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Unauthorized.",
+                    message: "Unauthorized.",
                 },
-                {
-                    status: 403,
-                }
+                { status: 403 }
             );
         }
 
-        const params =
-            await context.params;
-
-        const assignmentId =
-            Number(
-                params.id
-            );
+        const params = await context.params;
+        const assignmentId = Number(params.id);
 
         if (
-            !Number.isInteger(
-                assignmentId
-            ) ||
+            !Number.isInteger(assignmentId) ||
             assignmentId <= 0
         ) {
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Invalid assignment ID.",
+                    message: "Invalid assignment ID.",
                 },
-                {
-                    status: 400,
-                }
+                { status: 400 }
             );
         }
 
-        const body =
-            await request.json();
+        const body = await request.json();
 
-        const action =
-            String(
-                body.action ||
-                ""
-            )
-                .trim()
-                .toUpperCase();
+        const action = String(
+            body.action || ""
+        ).trim().toUpperCase();
 
-        const effectiveDate =
-            String(
-                body.effectiveDate ||
-                ""
-            ).trim();
+        const effectiveDate = String(
+            body.effectiveDate || ""
+        ).trim();
 
-        const remarks =
-            String(
-                body.remarks ||
-                ""
-            ).trim();
+        const remarks = String(
+            body.remarks || ""
+        ).trim();
+
+        // ==================================
+        // VALIDATION
+        // ==================================
 
         if (
-            action !==
-            "RETURN" &&
-            action !==
-            "TRANSFER"
+            action !== "RETURN" &&
+            action !== "TRANSFER"
         ) {
             return Response.json(
                 {
@@ -201,106 +143,70 @@ export async function PATCH(
                     message:
                         "Action must be RETURN or TRANSFER.",
                 },
-                {
-                    status: 400,
-                }
+                { status: 400 }
             );
         }
 
         if (
             effectiveDate &&
-            !/^\d{4}-\d{2}-\d{2}$/.test(
-                effectiveDate
-            )
+            !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)
         ) {
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Invalid effective date.",
+                    message: "Invalid effective date.",
                 },
-                {
-                    status: 400,
-                }
+                { status: 400 }
             );
         }
 
-        await client.query(
-            "BEGIN"
+        await client.query("BEGIN");
+
+        // ==================================
+        // CURRENT ASSIGNMENT
+        // ==================================
+
+        const assignmentResult = await client.query(
+            `
+            SELECT
+                ass.id::int AS id,
+                ass.asset_id::int AS asset_id,
+                ass.inventory_user_id::int
+                    AS inventory_user_id,
+                ass.assignment_status,
+                ass.is_primary_computer,
+                ia.asset_code,
+                ia.asset_status,
+                ic.category_name,
+                iu.employee_id,
+                iu.full_name
+            FROM inventory_assignments ass
+
+            INNER JOIN inventory_assets ia
+                ON ia.id = ass.asset_id
+
+            INNER JOIN inventory_categories ic
+                ON ic.id = ia.category_id
+
+            INNER JOIN inventory_users iu
+                ON iu.id = ass.inventory_user_id
+
+            WHERE ass.id = $1
+
+            FOR UPDATE OF ass, ia
+            `,
+            [assignmentId]
         );
 
-        // ======================================
-        // CURRENT ASSIGNMENT
-        // ======================================
-
-        const assignmentResult =
-            await client.query(
-                `
-                SELECT
-                    ass.id::int
-                        AS id,
-
-                    ass.asset_id::int
-                        AS asset_id,
-
-                    ass.inventory_user_id::int
-                        AS inventory_user_id,
-
-                    ass.assignment_status,
-
-                    ass.is_primary_computer,
-
-                    ia.asset_code,
-
-                    ia.asset_status,
-
-                    ic.category_name,
-
-                    iu.employee_id,
-
-                    iu.full_name
-
-                FROM inventory_assignments ass
-
-                INNER JOIN inventory_assets ia
-                    ON ia.id =
-                       ass.asset_id
-
-                INNER JOIN inventory_categories ic
-                    ON ic.id =
-                       ia.category_id
-
-                INNER JOIN inventory_users iu
-                    ON iu.id =
-                       ass.inventory_user_id
-
-                WHERE
-                    ass.id = $1
-
-                FOR UPDATE OF ass, ia
-                `,
-                [
-                    assignmentId,
-                ]
-            );
-
-        if (
-            assignmentResult.rowCount ===
-            0
-        ) {
-            await client.query(
-                "ROLLBACK"
-            );
+        if (assignmentResult.rowCount === 0) {
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Assignment not found.",
+                    message: "Assignment not found.",
                 },
-                {
-                    status: 404,
-                }
+                { status: 404 }
             );
         }
 
@@ -311,9 +217,7 @@ export async function PATCH(
             currentAssignment.assignment_status !==
             "ACTIVE"
         ) {
-            await client.query(
-                "ROLLBACK"
-            );
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
@@ -321,59 +225,44 @@ export async function PATCH(
                     message:
                         "This assignment is no longer active.",
                 },
-                {
-                    status: 409,
-                }
+                { status: 409 }
             );
         }
 
-        // ======================================
+        // ==================================
         // RETURN ASSET
-        // ======================================
+        // ==================================
 
-        if (
-            action ===
-            "RETURN"
-        ) {
+        if (action === "RETURN") {
             await client.query(
                 `
                 UPDATE inventory_assignments
-
                 SET
-                    assignment_status =
-                        'RETURNED',
+                    assignment_status = 'RETURNED',
 
                     returned_at =
-                        COALESCE(
-                            NULLIF(
-                                $2,
-                                ''
-                            )::date,
-                            CURRENT_TIMESTAMP
-                        ),
+                        CASE
+                            WHEN NULLIF($2, '')::date IS NULL
+                              OR NULLIF($2, '')::date =
+                                 CURRENT_DATE
+                            THEN CURRENT_TIMESTAMP
+                            ELSE NULLIF($2, '')::timestamp
+                        END,
 
                     remarks =
                         CASE
-                            WHEN NULLIF(
-                                $3,
-                                ''
-                            ) IS NULL
+                            WHEN NULLIF($3, '') IS NULL
                                 THEN remarks
 
                             WHEN remarks IS NULL
-                                OR BTRIM(
-                                    remarks
-                                ) = ''
+                                OR BTRIM(remarks) = ''
                                 THEN $3
 
                             ELSE
-                                remarks
-                                || E'\\n'
-                                || $3
+                                remarks || E'\\n' || $3
                         END,
 
-                    updated_at =
-                        CURRENT_TIMESTAMP
+                    updated_at = CURRENT_TIMESTAMP
 
                 WHERE id = $1
                 `,
@@ -387,41 +276,23 @@ export async function PATCH(
             await client.query(
                 `
                 UPDATE inventory_assets
-
                 SET
-                    asset_status =
-                        'IN_STOCK',
-
-                    updated_at =
-                        CURRENT_TIMESTAMP
-
+                    asset_status = 'IN_STOCK',
+                    updated_at = CURRENT_TIMESTAMP
                 WHERE id = $1
                 `,
-                [
-                    currentAssignment.asset_id,
-                ]
+                [currentAssignment.asset_id]
             );
 
-            await client.query(
-                "COMMIT"
-            );
+            await client.query("COMMIT");
 
             try {
                 await writeAuditLog({
-                    userId:
-                        admin.id,
-
-                    action:
-                        "RETURN_INVENTORY_ASSET",
-
-                    module:
-                        "INVENTORY",
-
-                    recordType:
-                        "INVENTORY_ASSIGNMENT",
-
-                    recordId:
-                        assignmentId,
+                    userId: admin.id,
+                    action: "RETURN_INVENTORY_ASSET",
+                    module: "INVENTORY",
+                    recordType: "INVENTORY_ASSIGNMENT",
+                    recordId: assignmentId,
 
                     description:
                         `Returned asset "${currentAssignment.asset_code}" from "${currentAssignment.full_name}".`,
@@ -429,37 +300,24 @@ export async function PATCH(
                     metadata: {
                         assetId:
                             currentAssignment.asset_id,
-
                         assetCode:
                             currentAssignment.asset_code,
-
                         inventoryUserId:
                             currentAssignment.inventory_user_id,
-
                         employeeId:
                             currentAssignment.employee_id,
-
                         userName:
                             currentAssignment.full_name,
-
                         effectiveDate:
-                            effectiveDate ||
-                            null,
-
+                            effectiveDate || null,
                         remarks:
-                            remarks ||
-                            null,
+                            remarks || null,
                     },
 
-                    ipAddress:
-                        getIpAddress(
-                            request
-                        ),
+                    ipAddress: getIpAddress(request),
                 });
 
-            } catch (
-            auditError
-            ) {
+            } catch (auditError) {
                 console.error(
                     "Return asset audit error:",
                     auditError
@@ -468,36 +326,27 @@ export async function PATCH(
 
             return Response.json({
                 success: true,
-
-                message:
-                    "Asset returned successfully.",
+                message: "Asset returned successfully.",
             });
         }
 
-        // ======================================
+        // ==================================
         // TRANSFER ASSET
-        // ======================================
+        // ==================================
 
-        const newInventoryUserId =
-            Number(
-                body.newInventoryUserId
-            );
+        const newInventoryUserId = Number(
+            body.newInventoryUserId
+        );
 
         const isPrimaryComputer =
-            body.isPrimaryComputer ===
-            true ||
-            body.isPrimaryComputer ===
-            "true";
+            body.isPrimaryComputer === true ||
+            body.isPrimaryComputer === "true";
 
         if (
-            !Number.isInteger(
-                newInventoryUserId
-            ) ||
+            !Number.isInteger(newInventoryUserId) ||
             newInventoryUserId <= 0
         ) {
-            await client.query(
-                "ROLLBACK"
-            );
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
@@ -505,9 +354,7 @@ export async function PATCH(
                     message:
                         "Please select the employee to transfer this asset to.",
                 },
-                {
-                    status: 400,
-                }
+                { status: 400 }
             );
         }
 
@@ -515,9 +362,7 @@ export async function PATCH(
             newInventoryUserId ===
             currentAssignment.inventory_user_id
         ) {
-            await client.query(
-                "ROLLBACK"
-            );
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
@@ -525,62 +370,45 @@ export async function PATCH(
                     message:
                         "Asset is already assigned to this employee.",
                 },
-                {
-                    status: 400,
-                }
+                { status: 400 }
             );
         }
 
-        // ======================================
+        // ==================================
         // NEW USER
-        // ======================================
+        // ==================================
 
-        const newUserResult =
-            await client.query(
-                `
-                SELECT
-                    id::int AS id,
-                    employee_id,
-                    full_name,
-                    department
+        const newUserResult = await client.query(
+            `
+            SELECT
+                id::int AS id,
+                employee_id,
+                full_name,
+                department
+            FROM inventory_users
+            WHERE id = $1
+            LIMIT 1
+            `,
+            [newInventoryUserId]
+        );
 
-                FROM inventory_users
-
-                WHERE id = $1
-
-                LIMIT 1
-                `,
-                [
-                    newInventoryUserId,
-                ]
-            );
-
-        if (
-            newUserResult.rowCount ===
-            0
-        ) {
-            await client.query(
-                "ROLLBACK"
-            );
+        if (newUserResult.rowCount === 0) {
+            await client.query("ROLLBACK");
 
             return Response.json(
                 {
                     success: false,
-                    message:
-                        "Transfer employee not found.",
+                    message: "Transfer employee not found.",
                 },
-                {
-                    status: 404,
-                }
+                { status: 404 }
             );
         }
 
-        const newUser =
-            newUserResult.rows[0];
+        const newUser = newUserResult.rows[0];
 
-        // ======================================
-        // PRIMARY PC
-        // ======================================
+        // ==================================
+        // PRIMARY COMPUTER
+        // ==================================
 
         const computerAsset =
             currentAssignment.category_name ===
@@ -589,84 +417,57 @@ export async function PATCH(
             "Laptop";
 
         const makePrimary =
-            computerAsset &&
-            isPrimaryComputer;
+            computerAsset && isPrimaryComputer;
 
-        if (
-            makePrimary
-        ) {
+        if (makePrimary) {
             await client.query(
                 `
                 UPDATE inventory_assignments
-
                 SET
-                    is_primary_computer =
-                        FALSE,
-
-                    updated_at =
-                        CURRENT_TIMESTAMP
-
+                    is_primary_computer = FALSE,
+                    updated_at = CURRENT_TIMESTAMP
                 WHERE
-                    inventory_user_id =
-                        $1
-
-                    AND
-                    assignment_status =
-                        'ACTIVE'
-
-                    AND
-                    is_primary_computer =
-                        TRUE
+                    inventory_user_id = $1
+                    AND assignment_status = 'ACTIVE'
+                    AND is_primary_computer = TRUE
                 `,
-                [
-                    newInventoryUserId,
-                ]
+                [newInventoryUserId]
             );
         }
 
-        // ======================================
+        // ==================================
         // CLOSE OLD ASSIGNMENT
-        // ======================================
+        // ==================================
 
         await client.query(
             `
             UPDATE inventory_assignments
-
             SET
-                assignment_status =
-                    'TRANSFERRED',
+                assignment_status = 'TRANSFERRED',
 
                 returned_at =
-                    COALESCE(
-                        NULLIF(
-                            $2,
-                            ''
-                        )::date,
-                        CURRENT_TIMESTAMP
-                    ),
+                    CASE
+                        WHEN NULLIF($2, '')::date IS NULL
+                          OR NULLIF($2, '')::date =
+                             CURRENT_DATE
+                        THEN CURRENT_TIMESTAMP
+                        ELSE NULLIF($2, '')::timestamp
+                    END,
 
                 remarks =
                     CASE
-                        WHEN NULLIF(
-                            $3,
-                            ''
-                        ) IS NULL
+                        WHEN NULLIF($3, '') IS NULL
                             THEN remarks
 
                         WHEN remarks IS NULL
-                            OR BTRIM(
-                                remarks
-                            ) = ''
+                            OR BTRIM(remarks) = ''
                             THEN $3
 
                         ELSE
-                            remarks
-                            || E'\\n'
-                            || $3
+                            remarks || E'\\n' || $3
                     END,
 
-                updated_at =
-                    CURRENT_TIMESTAMP
+                updated_at = CURRENT_TIMESTAMP
 
             WHERE id = $1
             `,
@@ -677,9 +478,9 @@ export async function PATCH(
             ]
         );
 
-        // ======================================
+        // ==================================
         // CREATE NEW ASSIGNMENT
-        // ======================================
+        // ==================================
 
         const newAssignmentResult =
             await client.query(
@@ -693,31 +494,24 @@ export async function PATCH(
                     is_primary_computer,
                     remarks
                 )
-
                 VALUES (
                     $1,
                     $2,
                     $3,
 
-                    COALESCE(
-                        NULLIF(
-                            $4,
-                            ''
-                        )::date,
-                        CURRENT_TIMESTAMP
-                    ),
+                    CASE
+                        WHEN NULLIF($4, '')::date IS NULL
+                          OR NULLIF($4, '')::date =
+                             CURRENT_DATE
+                        THEN CURRENT_TIMESTAMP
+                        ELSE NULLIF($4, '')::timestamp
+                    END,
 
                     'ACTIVE',
                     $5,
-
-                    NULLIF(
-                        $6,
-                        ''
-                    )
+                    NULLIF($6, '')
                 )
-
-                RETURNING
-                    id::int AS id
+                RETURNING id::int AS id
                 `,
                 [
                     currentAssignment.asset_id,
@@ -729,51 +523,37 @@ export async function PATCH(
                 ]
             );
 
-        // Asset remains assigned
+        // ==================================
+        // ASSET REMAINS ASSIGNED
+        // ==================================
 
         await client.query(
             `
             UPDATE inventory_assets
-
             SET
-                asset_status =
-                    'ASSIGNED',
-
-                updated_at =
-                    CURRENT_TIMESTAMP
-
+                asset_status = 'ASSIGNED',
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = $1
             `,
-            [
-                currentAssignment.asset_id,
-            ]
+            [currentAssignment.asset_id]
         );
 
-        await client.query(
-            "COMMIT"
-        );
+        await client.query("COMMIT");
 
         const newAssignmentId =
-            newAssignmentResult
-                .rows[0]
-                .id;
+            newAssignmentResult.rows[0].id;
+
+        // ==================================
+        // AUDIT
+        // ==================================
 
         try {
             await writeAuditLog({
-                userId:
-                    admin.id,
-
-                action:
-                    "TRANSFER_INVENTORY_ASSET",
-
-                module:
-                    "INVENTORY",
-
-                recordType:
-                    "INVENTORY_ASSIGNMENT",
-
-                recordId:
-                    newAssignmentId,
+                userId: admin.id,
+                action: "TRANSFER_INVENTORY_ASSET",
+                module: "INVENTORY",
+                recordType: "INVENTORY_ASSIGNMENT",
+                recordId: newAssignmentId,
 
                 description:
                     `Transferred asset "${currentAssignment.asset_code}" from "${currentAssignment.full_name}" to "${newUser.full_name}".`,
@@ -781,54 +561,35 @@ export async function PATCH(
                 metadata: {
                     assetId:
                         currentAssignment.asset_id,
-
                     assetCode:
                         currentAssignment.asset_code,
-
                     previousAssignmentId:
                         assignmentId,
-
                     previousUserId:
                         currentAssignment.inventory_user_id,
-
                     previousUserName:
                         currentAssignment.full_name,
-
                     newAssignmentId,
-
                     newUserId:
                         newInventoryUserId,
-
                     newEmployeeId:
                         newUser.employee_id,
-
                     newUserName:
                         newUser.full_name,
-
                     department:
                         newUser.department,
-
                     effectiveDate:
-                        effectiveDate ||
-                        null,
-
+                        effectiveDate || null,
                     isPrimaryComputer:
                         makePrimary,
-
                     remarks:
-                        remarks ||
-                        null,
+                        remarks || null,
                 },
 
-                ipAddress:
-                    getIpAddress(
-                        request
-                    ),
+                ipAddress: getIpAddress(request),
             });
 
-        } catch (
-        auditError
-        ) {
+        } catch (auditError) {
             console.error(
                 "Transfer asset audit error:",
                 auditError
@@ -837,18 +598,13 @@ export async function PATCH(
 
         return Response.json({
             success: true,
-
-            message:
-                "Asset transferred successfully.",
-
+            message: "Asset transferred successfully.",
             newAssignmentId,
         });
 
     } catch (error) {
         try {
-            await client.query(
-                "ROLLBACK"
-            );
+            await client.query("ROLLBACK");
         } catch {
             // Ignore rollback error
         }
@@ -858,24 +614,18 @@ export async function PATCH(
             error
         );
 
-        const databaseError =
-            error as {
-                code?: string;
-            };
+        const databaseError = error as {
+            code?: string;
+        };
 
-        if (
-            databaseError.code ===
-            "23505"
-        ) {
+        if (databaseError.code === "23505") {
             return Response.json(
                 {
                     success: false,
                     message:
                         "Asset already has another active assignment.",
                 },
-                {
-                    status: 409,
-                }
+                { status: 409 }
             );
         }
 
@@ -885,9 +635,7 @@ export async function PATCH(
                 message:
                     "Unable to process asset assignment.",
             },
-            {
-                status: 500,
-            }
+            { status: 500 }
         );
 
     } finally {

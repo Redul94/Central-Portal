@@ -71,10 +71,12 @@ function validId(value: unknown): string | null {
 // ============================================
 
 function parseRecord(body: Record<string, unknown>) {
-    // Preserve existing database column names.
-
     const record = {
+        // Retain the field in the input structure
+        // for compatibility with the existing frontend.
+        // POST will ignore this value.
         product_id: clean(body.product_id, 100),
+
         product_name: clean(body.product_name),
         serial: clean(body.serial),
         employee_id: clean(body.employee_id, 50),
@@ -90,6 +92,7 @@ function parseRecord(body: Record<string, unknown>) {
 
         invoice_no: clean(body.invoice_no, 150),
         supplier_name: clean(body.supplier_name),
+
         supplier_contact: clean(
             body.supplier_contact,
             50
@@ -97,10 +100,11 @@ function parseRecord(body: Record<string, unknown>) {
 
         start_date: clean(body.start_date, 10),
         end_date: clean(body.end_date, 10),
-        issue_by: clean(body.issue_by),
     };
 
-    if (!record.product_id || !record.product_name) {
+    // Asset ID is generated automatically.
+    // Only Product Name remains mandatory.
+    if (!record.product_name) {
         return null;
     }
 
@@ -127,12 +131,11 @@ type WarrantyInput = NonNullable<
 >;
 
 // ============================================
-// VALUES
+// PARAMETER VALUES
 // ============================================
 
 function values(record: WarrantyInput) {
     return [
-        record.product_id,
         record.product_name,
         record.serial,
         record.employee_id || null,
@@ -146,7 +149,6 @@ function values(record: WarrantyInput) {
         record.supplier_contact || null,
         record.start_date || null,
         record.end_date || null,
-        record.issue_by || null,
     ];
 }
 
@@ -173,16 +175,9 @@ const SELECT_SQL = `
         ) AS number_desk_location,
 
         COALESCE(invoice_no, '') AS invoice_no,
-
-        COALESCE(
-            supplier_name,
-            ''
-        ) AS supplier_name,
-
-        COALESCE(
-            supplier_contact,
-            ''
-        ) AS supplier_contact,
+        COALESCE(supplier_name, '') AS supplier_name,
+        COALESCE(supplier_contact, '')
+            AS supplier_contact,
 
         COALESCE(
             invoice_scan_copy,
@@ -210,15 +205,10 @@ const SELECT_SQL = `
         COALESCE(entry_by, '') AS entry_by,
 
         CASE
-            WHEN end_date IS NULL
-                THEN 'UNKNOWN'
-
-            WHEN end_date < CURRENT_DATE
-                THEN 'EXPIRED'
-
+            WHEN end_date IS NULL THEN 'UNKNOWN'
+            WHEN end_date < CURRENT_DATE THEN 'EXPIRED'
             WHEN end_date <= CURRENT_DATE + 30
                 THEN 'EXPIRING_SOON'
-
             ELSE 'ACTIVE'
         END AS warranty_status
 
@@ -226,7 +216,8 @@ const SELECT_SQL = `
 `;
 
 // ============================================
-// GET - LOAD WARRANTY RECORDS
+// GET - LIST WARRANTY RECORDS
+// ASCENDING ASSET ID ORDER
 // ============================================
 
 export async function GET() {
@@ -239,30 +230,26 @@ export async function GET() {
 
     try {
         const result = await db.query(
-            SELECT_SQL +
+            SELECT_SQL + `
+                ORDER BY
+                    CASE
+                        WHEN product_id ~ '^[0-9]{1,18}$'
+                        THEN 0 ELSE 1
+                    END ASC,
+
+                    CASE
+                        WHEN product_id ~ '^[0-9]{1,18}$'
+                        THEN product_id::bigint
+                        ELSE NULL
+                    END ASC NULLS LAST,
+
+                    product_id ASC,
+                    id ASC
             `
-    ORDER BY
-        CASE
-            WHEN product_id ~ '^[0-9]+$'
-            THEN 0
-            ELSE 1
-        END ASC,
-
-        CASE
-            WHEN product_id ~ '^[0-9]{1,18}$'
-            THEN product_id::bigint
-            ELSE NULL
-        END ASC NULLS LAST,
-
-        product_id ASC,
-        id ASC
-    `
         );
 
         return NextResponse.json(
-            {
-                warranties: result.rows,
-            },
+            { warranties: result.rows },
             {
                 headers: {
                     "Cache-Control": "no-store",
@@ -273,16 +260,14 @@ export async function GET() {
         console.error("Warranty GET:", error);
 
         return NextResponse.json(
-            {
-                error: "Unable to load warranty records",
-            },
+            { error: "Unable to load warranty records" },
             { status: 500 }
         );
     }
 }
 
 // ============================================
-// POST - CREATE WARRANTY
+// POST - CREATE WARRANTY WITH AUTO ASSET ID
 // ============================================
 
 export async function POST(request: NextRequest) {
@@ -296,7 +281,7 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-        const body = await request.json();
+        const body: unknown = await request.json();
 
         if (
             !body ||
@@ -309,7 +294,9 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        const data = parseRecord(body);
+        const data = parseRecord(
+            body as Record<string, unknown>
+        );
 
         if (!data) {
             return NextResponse.json(
@@ -317,6 +304,9 @@ export async function POST(request: NextRequest) {
                 { status: 400 }
             );
         }
+
+        // PostgreSQL allocates the next unique Asset ID.
+        // The browser cannot control product_id.
 
         const result = await db.query(
             `
@@ -338,8 +328,10 @@ export async function POST(request: NextRequest) {
                 issue_by,
                 entry_by
             )
-
             VALUES (
+                nextval(
+                    'public.it_warranty_asset_id_seq'
+                )::text,
                 $1,
                 $2,
                 $3,
@@ -351,21 +343,18 @@ export async function POST(request: NextRequest) {
                 $9,
                 $10,
                 $11,
-                $12,
+                $12::date,
                 $13::date,
-                $14::date,
-                $15,
-                $16
+                $14,
+                $15
             )
-
-            RETURNING id::text AS id
+            RETURNING
+                id::text AS id,
+                product_id
             `,
             [
-                ...values(data).slice(0, 14),
-
-                // Automatically identify admin.
+                ...values(data),
                 session.fullName || "Admin",
-
                 session.fullName || "Admin",
             ]
         );
@@ -374,6 +363,7 @@ export async function POST(request: NextRequest) {
             {
                 success: true,
                 id: result.rows[0].id,
+                asset_id: result.rows[0].product_id,
             },
             { status: 201 }
         );
@@ -381,9 +371,7 @@ export async function POST(request: NextRequest) {
         console.error("Warranty POST:", error);
 
         return NextResponse.json(
-            {
-                error: "Unable to add warranty record",
-            },
+            { error: "Unable to add warranty record" },
             { status: 500 }
         );
     }
@@ -391,7 +379,7 @@ export async function POST(request: NextRequest) {
 
 // ============================================
 // PATCH - UPDATE WARRANTY
-// FIXED POSTGRESQL SYNTAX
+// ASSET ID AND ISSUE BY NEVER CHANGE
 // ============================================
 
 export async function PATCH(request: NextRequest) {
@@ -403,7 +391,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     try {
-        const body = await request.json();
+        const body: unknown = await request.json();
 
         if (
             !body ||
@@ -416,8 +404,9 @@ export async function PATCH(request: NextRequest) {
             );
         }
 
-        const data = parseRecord(body);
-        const id = validId(body.id);
+        const input = body as Record<string, unknown>;
+        const data = parseRecord(input);
+        const id = validId(input.id);
 
         if (!data || !id) {
             return NextResponse.json(
@@ -426,52 +415,44 @@ export async function PATCH(request: NextRequest) {
             );
         }
 
-        // FIX:
-        // The previous SQL contained:
-        //
-        //     // issue_by = $15,
-        //
-        // PostgreSQL cannot parse // comments.
-        //
-        // Issue By is intentionally not updated.
-        // $15 remains the warranty record ID.
+        // product_id is NOT updated.
+        // issue_by is NOT updated.
+        // invoice_scan_copy is NOT updated.
+        // Existing invoice remains unless a new one
+        // is uploaded through the invoice endpoint.
 
         const result = await db.query(
             `
             UPDATE it_asset_warranties
-
             SET
-                product_id = $1,
-                product_name = $2,
-                serial = $3,
-                employee_id = $4,
-                name = $5,
-                designation = $6,
-                dept = $7,
-                contact = $8,
-                number_desk_location = $9,
-                invoice_no = $10,
-                supplier_name = $11,
-                supplier_contact = $12,
-                start_date = $13::date,
-                end_date = $14::date,
+                product_name = $1,
+                serial = $2,
+                employee_id = $3,
+                name = $4,
+                designation = $5,
+                dept = $6,
+                contact = $7,
+                number_desk_location = $8,
+                invoice_no = $9,
+                supplier_name = $10,
+                supplier_contact = $11,
+                start_date = $12::date,
+                end_date = $13::date,
                 updated_at = NOW()
 
-            WHERE id = $15
+            WHERE id = $14
 
             RETURNING id
             `,
             [
-                ...values(data).slice(0, 14),
+                ...values(data),
                 id,
             ]
         );
 
         if (!result.rowCount) {
             return NextResponse.json(
-                {
-                    error: "Warranty record not found",
-                },
+                { error: "Warranty record not found" },
                 { status: 404 }
             );
         }
@@ -483,9 +464,7 @@ export async function PATCH(request: NextRequest) {
         console.error("Warranty PATCH:", error);
 
         return NextResponse.json(
-            {
-                error: "Unable to update warranty record",
-            },
+            { error: "Unable to update warranty record" },
             { status: 500 }
         );
     }
@@ -493,6 +472,7 @@ export async function PATCH(request: NextRequest) {
 
 // ============================================
 // DELETE - REMOVE WARRANTY RECORD
+// PRESERVE EXISTING INVOICE FILE CLEANUP
 // ============================================
 
 export async function DELETE(request: NextRequest) {
@@ -505,7 +485,6 @@ export async function DELETE(request: NextRequest) {
         );
     }
 
-    // Check same-origin request.
     const origin = request.headers.get("origin");
     const host = request.headers.get("host");
 
@@ -547,9 +526,6 @@ export async function DELETE(request: NextRequest) {
     }
 
     try {
-        // Delete only the selected warranty record.
-        // The existing DB foreign key rules apply.
-
         const result = await db.query<{
             invoice_scan_copy: string | null;
         }>(
@@ -563,9 +539,7 @@ export async function DELETE(request: NextRequest) {
 
         if (result.rowCount === 0) {
             return NextResponse.json(
-                {
-                    error: "Warranty record not found",
-                },
+                { error: "Warranty record not found" },
                 { status: 404 }
             );
         }
@@ -573,9 +547,8 @@ export async function DELETE(request: NextRequest) {
         const invoiceName =
             result.rows[0].invoice_scan_copy;
 
-        // Only delete invoice files matching
-        // the established UUID upload format.
-        // Do not delete arbitrary file paths.
+        // Delete only known UUID-format invoice files.
+        // Never accept an arbitrary path from the client.
 
         if (
             invoiceName &&
@@ -612,10 +585,7 @@ export async function DELETE(request: NextRequest) {
                 "Warranty record deleted successfully",
         });
     } catch (error) {
-        console.error(
-            "Warranty DELETE error:",
-            error
-        );
+        console.error("Warranty DELETE:", error);
 
         return NextResponse.json(
             {
