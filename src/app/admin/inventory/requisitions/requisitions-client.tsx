@@ -115,11 +115,19 @@ function escapeHtml(value: unknown): string {
         .replace(/'/g, "&#39;");
 }
 
+
 function statusLabel(status: string) {
-    return status === "ALL"
-        ? "All Status"
-        : status.replaceAll("_", " ");
+    if (status === "ALL") {
+        return "All Status";
+    }
+
+    if (status === "PARTIALLY_RECEIVED") {
+        return "IN STORE";
+    }
+
+    return status.replaceAll("_", " ");
 }
+
 
 function reportFilename(
     filter: string,
@@ -426,7 +434,7 @@ export default function RequisitionsClient() {
                 : row.due_days,
             row.requisition_for || "",
             row.on_hold_for || "",
-            row.status.replaceAll("_", " "),
+            statusLabel(row.status),
             row.remarks || "",
         ]);
     }
